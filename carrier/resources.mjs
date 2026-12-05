@@ -22,6 +22,43 @@ export function installMemberMcpContext(receiver, { models, ownership, capabilit
   return () => { if (layers.merge === wrapper) { if (descriptor) Object.defineProperty(layers, 'merge', descriptor); else delete layers.merge; } };
 }
 
+/** A definition frozen by its plugin or the host cannot carry a per-call guard:
+ * DSH lends registered definitions as readonly and newer hosts enforce that with
+ * non-writable properties. Attempting the assignment throws
+ * `Cannot assign to read only property 'execute'`, which breaks the whole tool
+ * view. Skip those definitions and let the agent-scope guard / pre-execute hooks
+ * (see member-host.mjs) enforce the policy on the registry dispatch path. */
+const canGuardExecute = definition => {
+  const descriptor = Object.getOwnPropertyDescriptor(definition, 'execute');
+  return descriptor === undefined || descriptor.writable === true || descriptor.configurable === true;
+};
+
+/** Around-dispatch guard for definitions that cannot carry a per-definition
+ * `execute` wrapper (frozen or non-configurable). Fuses the member's disconnect
+ * signal into the call and runs the body inside their model context. The
+ * registry's pre/guard/path stages still authorize every definition, so this
+ * only restores what an in-place wrapper would have added. */
+export function memberExecuteGuard(scope, { actorOf, userOf, capture, forTool }) {
+  return scope.on('tools/execute', async (exec, next) => {
+    const actor = actorOf(exec);
+    const userId = userOf(actor);
+    if (!userId) return next();
+    const cut = capture(userId);
+    const previous = exec.signal;
+    try {
+      const signal = previous ? AbortSignal.any([previous, cut.signal]) : cut.signal;
+      exec.signal = signal;
+      const result = await forTool(actor, next);
+      cut.assertCurrent();
+      signal.throwIfAborted();
+      return result;
+    } finally {
+      exec.signal = previous;
+      cut.close();
+    }
+  });
+}
+
 /** Apply resource grants to the native view used by schemas, SDK generation and
  * execution. Scope-local registrations receive the same check as inherited ones. */
 export function installMemberResourceTools(receiver, { models, ownership, capabilities, origins }) {
@@ -37,7 +74,7 @@ export function installMemberResourceTools(receiver, { models, ownership, capabi
     const visible = new Map();
     for (const [name, definition] of view.visible) {
       const source = toolOrigin(origins, definition, context);
-      if (!wrappers.has(definition)) {
+      if (!wrappers.has(definition) && canGuardExecute(definition)) {
         const execute = definition.execute, executeDescriptor = Object.getOwnPropertyDescriptor(definition, 'execute');
         const guarded = async function(args, exec) {
           const actor = exec.agent;
@@ -65,7 +102,14 @@ export function installMemberResourceTools(receiver, { models, ownership, capabi
         };
         // Native delegation compares definitions by identity and stores private
         // symbol markers on them. Preserve the object and guard execution only.
-        definition.execute = guarded;
+        // defineProperty replaces a getter-only or non-writable accessor that a
+        // plain assignment would throw on, while keeping enumerable/configurable.
+        Object.defineProperty(definition, 'execute', {
+          value: guarded,
+          writable: true,
+          enumerable: executeDescriptor?.enumerable ?? true,
+          configurable: executeDescriptor?.configurable ?? true,
+        });
         wrappers.set(definition, () => {
           if (definition.execute !== guarded) return;
           if (executeDescriptor) Object.defineProperty(definition, 'execute', executeDescriptor);

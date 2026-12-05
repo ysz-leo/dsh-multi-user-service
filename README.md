@@ -59,6 +59,7 @@
   - 发布包形态（`npx @deepseek-ai/dsh web` / `npm i -g @deepseek-ai/dsh`）—— 开箱即用，与上游行为一致。
   - 源码树形态（`git clone` + `pnpm install` + `pnpm dsh web`，即 tsx 实时运行 `src/*.ts`）—— 本版修复了上游在该形态下「模块被加载成多份实例」导致的问题。
 - **不会出现工具无法调用等报错**：修复了成员会话 `request/header` 无 `tools`（模型把工具调用写成正文）、`all tools cannot be deferred`（400）等问题；成员 `write` / `bash` / `glob` 等工具可正常调用执行。
+- **与其他插件共存不受影响**：不再原地改写工具的 `execute` 回调。DSH 契约规定已注册的工具定义只读，安装提供只读定义的插件（如 `dsh-im`）时，旧写法会抛 `Cannot assign to read only property 'execute'` 并导致全部工具不可用；本版对只读定义跳过包装、仅包装可写定义，鉴权与路径检查由成员 scope 的官方钩子覆盖，成员断开信号合并和工具体身份上下文由统一的 `tools/execute` 环绕钩子提供。
 - **成员上传的附件可被 AI 正常读取**：上传文件后，插件会把附件**镜像复制**到该成员会话工作区的 `.uploads/` 目录，并 hook 文件系统的 `processPathFromHostPath`，让 AI 在提示文本里拿到的就是工作区内可读的镜像路径（而非沙箱之外的附件存储路径），read 工具直接可读。映射关系随附件授权一并持久化，容器重启后自动恢复；owner 上传及旧附件无镜像记录，路径翻译原样回退，不受影响。
 
 可用于公司内网或已配置的公网入口；成员使用管理员创建或邀请的账号登录。
@@ -73,6 +74,7 @@
 | **成员代码执行边界** | 依赖完整 Landlock（`full`），内核/环境不满足时报 "working native directory boundary"，成员执行被拒 | ✅ 接受 `partial` 判定，内置 `landlock-run` 静态启动器与 CLI 契约 shim，WSL2 等 partial 环境成员 bash / 代码执行可用 |
 | **成员侧边栏** | `dsh-better-sidebar` 在 `/lan/` 下触发 CSRF/403 | ✅ 成员入口过滤该插件及其依赖，恢复原生 `sidebar-files` 侧边栏 |
 | **成员上传文件的读取** | AI 拿到的是附件存储路径（会话工作区之外），read 工具被沙箱拒绝 | ✅ 上传后镜像复制到成员工作区 `.uploads/`，并 hook 路径翻译，AI 直接拿到可读镜像路径（详见上文「兼容性」） |
+| **与只读工具定义的插件共存** | 原地改写 `definition.execute`，遇到插件/宿主提供的只读定义抛 `Cannot assign to read only property 'execute'`，全部工具不可用 | ✅ 只读定义跳过包装、保持身份不变，可写定义用 `defineProperty` 包装，鉴权由 scope 钩子覆盖，断开信号与身份上下文由 `tools/execute` 环绕钩子统一提供 |
 | **诊断日志** | 默认写 `/home/dsh/lan-tools-debug.log` | ✅ 改为环境变量 `DSH_LAN_DEBUG_LOG` 控制，默认关闭 |
 | **成员密码长度** | 新建 / 邀请成员要求长密码至少 16 位（后端校验 12 位），记忆负担较重 | ✅ 统一为 8–1024 位，前端表单、接受邀请页与后端校验同步调整，已有账号不受影响 |
 | **发布形态** | `npx @deepseek-ai/dsh` 正常，源码树形态存在兼容问题 | ✅ 两种形态均开箱即用，向后兼容 |
@@ -158,7 +160,7 @@ docker build -t dsh-multi-user:0.2.1-rc.2 -f Docker/Dockerfile .
 - `Dockerfile` 为两阶段构建：先从上游 `dsh-v0.2.1-rc.2` 编译 DSH（源码树 + tsx），再组装运行环境（nginx 反向代理成员入口 + sshd + 本插件）。镜像内 sshd 端口由 `SSH_PORT` 环境变量动态驱动（entrypoint 启动时重写 `sshd_config` 的 `Port`），所以同一镜像 bridge 保持默认 `220`、host 用 `221` 即可，无需分别构建。
 - 镜像自包含，不依赖宿主机上的 DSH 源码目录；本插件从本仓库安装（`github:ysz-leo/dsh-multi-user-service`）。
 - 内置 bili（billion-context）上下文插件：**bridge 模式**用 nginx 独立端口 `18781` 反向代理到容器回环 `18787`（宿主 `18787` 映射到此口）；**host 模式**下容器回环 `18787` 即宿主 `18787`，直连无需反向代理。两种模式插件探测与浏览器均通过 `http://127.0.0.1:18787/__bili/` 访问。改链路需重建镜像（entrypoint 烘进镜像）。详见 [`Docker/README.md`](Docker/README.md) 的「bili 链路」。
-- 镜像通过 Dockerfile 手动安装了一批内置插件（多用户服务、bili、better-sidebar 系列、PPT/SQL/插件市场等），完整清单见 [`Docker/README.md`](Docker/README.md) 的「镜像内手动安装的插件」。
+- 镜像通过 Dockerfile 手动安装了一批内置插件（多用户服务、bili、better-sidebar 系列、PPT/SQL/插件市场等），并锁定预装 `dsh-im` `v5.11.0`——它把微信/飞书/钉钉/企微/QQ/Slack/Telegram 等 IM 机器人接入 DSH，可在聊天软件里直接向 Harness 提问，同时用于回归验证只读工具定义下多用户服务不再报 `Cannot assign to read only property 'execute'`。完整清单见 [`Docker/README.md`](Docker/README.md) 的「镜像内默认安装的插件」。
 - 启动脚本会自动等待 dsh 就绪并打印管理入口、成员入口、bili 入口与访问 token；host 模式脚本启动前还会预检宿主端口冲突。
 - 两种模式的完整对比（端口、链路、平台、环境变量）与操作步骤见 [`Docker/README.md`](Docker/README.md)。
 

@@ -340,7 +340,8 @@ RUN dsh plugin --profile web add -w \
         dsh-better-sidebar@0.28.0 \
         dsh-video-preview \
         @huanlin/dsh-plugin-better-sidebar-plugin-audio \
-        github:Johnblur/dsh-bilingual-reader
+        github:Johnblur/dsh-bilingual-reader \
+        github:xmanrui/dsh-im#v5.11.0
 
 # ===== 预置 bili(billion-context) 配置：开启 adminRelay 支持远程访问面板 =====
 # 远程设备的浏览器无法直连容器内回环 127.0.0.1:18787（会指向设备自身），

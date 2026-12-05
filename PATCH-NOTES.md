@@ -34,7 +34,32 @@
      AI 提示文本里的 `saved at "…"` 即变为可读路径；未命中（owner 上传/旧附件）原样回退。
    - 按附件存储路径（sha256 内容寻址、全局唯一）查表，无需 userId 上下文。
 
-4. **其他**
+4. **安装其他插件后工具全部报 `Cannot assign to read only property 'execute'`**
+   （`carrier/resources.mjs`、`tests/member-resources.test.js`）
+   - 根因：`installMemberResourceTools` 对每个工具定义原地执行
+     `definition.execute = guarded`。DSH 契约规定注册后定义是只读的，较新的宿主
+     或第三方插件（本次是 `@xmanrui/dsh-im` 触发）会提供 `execute` 不可写的定义，
+     ESM 严格模式下的赋值直接抛 TypeError。由于赋值发生在遍历 `view.visible` 时，
+     整个工具视图都拿不到，所有工具调用一起失败。
+   - 方案：包装前用属性描述符判断 `execute` 是否可替换（可写或可配置）；只读定义跳过
+     包装、保持身份和私有 symbol 标记不变，执行鉴权由 agent scope 的
+     `tools.guard()` + `tools/pre-execute` 钩子覆盖（成员能看到的工具仍由
+     `view.visible` 的 `sourceAllowed` 过滤）。可写定义改用 `Object.defineProperty`
+     包装，兼容 getter-only 访问器；dispose 时按原描述符还原。
+   - 补全：每定义包装额外做了两件事——把成员断开信号并入 `exec.signal`、用
+     `models.forTool()` 把工具体放进成员身份上下文。这两项对所有定义生效，抽成
+     `carrier/resources.mjs` 的 `memberExecuteGuard()`，由 `member-host.mjs` 注册到
+     `tools/execute` 环绕钩子（`tools/execute` 是 DSH 唯一允许改 `exec.signal` 且包住
+     工具体执行的扩展点）。非成员调用原样放行，调用后还原原始 signal。
+   - 回归：`tests/member-resources.test.js` 新增用例，冻结定义的 `execute` 不被改动、
+     工具视图正常返回，可写定义仍被包装且卸载后还原；另验证环绕钩子并入/还原信号、
+     身份上下文、断开发送 abort 后拒绝执行，以及非成员调用不被包装。
+   - 镜像：`Docker/Dockerfile` 的插件安装段固定加入 `github:xmanrui/dsh-im#v5.11.0`
+     （原先触发该报错的插件版本）。该插件把微信/飞书/钉钉/企微/QQ/Slack/Telegram 等
+     IM 机器人接入 DSH，可在聊天软件里直接向 Harness 提问；新镜像开箱即带上，
+     便于直接回归验证。
+
+5. **其他**
    - 诊断日志改为环境变量 `DSH_LAN_DEBUG_LOG` 控制（不设置即完全关闭，不再写
      `/home/dsh/lan-tools-debug.log`）。
    - `package.json` 的 `files` 增加 `native/*`，安装/打包时携带 launcher。
@@ -45,7 +70,9 @@
 
 | 文件 | md5 |
 | --- | --- |
-| `member-host.mjs` | `869a4ec2518b3a5349aec0797dcc8f1e` |
+| `carrier/resources.mjs` | `b77d3141f5d74ac2434c60099df14a01` |
+| `tests/member-resources.test.js` | 新增只读定义与环绕钩子回归用例 |
+| `member-host.mjs` | `60a787789491cb3d5b7e32c0a4662cde` |
 | `carrier/tool-origins.mjs` | `9816b8b1466c07a91113727f5c329fa0` |
 | `carrier/member-boundary.mjs` | `b00ae43566d6d419b58b080db3c0eb0c` |
 | `carrier/host-package.mjs` | `98a5cc46cf598ff6675f28269164cf2d` |

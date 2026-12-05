@@ -95,6 +95,7 @@ docker build -t dsh-multi-user:0.2.1-rc.2 -f Docker/Dockerfile .
 | `dsh-video-preview` | npm（未锁版本） | 视频预览（依赖 better-sidebar） |
 | `@huanlin/dsh-plugin-better-sidebar-plugin-audio` | npm（未锁版本） | 侧边栏音频预览（依赖 better-sidebar） |
 | `dsh-bilingual-reader` | `github:Johnblur/dsh-bilingual-reader` | 双语阅读器（依赖 better-sidebar） |
+| `dsh-im` | `github:xmanrui/dsh-im#v5.11.0` | 把微信、飞书、钉钉、企业微信、QQ、Slack、Telegram、Discord、WhatsApp、iMessage、Matrix 等 IM 机器人接入 DSH，可在聊天软件里直接向 Harness 提问；每渠道支持多个机器人、独立绑定工作区/模型/会话，支持图片与文件收发、群消息记录、主动投递。锁定 `v5.11.0`，同时用于回归验证只读工具定义下多用户服务不再报 `Cannot assign to read only property 'execute'` |
 
 > 说明：
 > - 用途简述基于插件名称及本仓库内说明整理，具体功能以各插件官方说明为准。

@@ -31,7 +31,7 @@ import { installMemberSkills, installMemberSkillScopes } from './carrier/skills.
 import { installMemberAgentPresets } from './carrier/presets.mjs';
 import { installMemberPermissions, installMemberCommands } from './carrier/permissions.mjs';
 import { installMemberInteractions } from './carrier/interactions.mjs';
-import { installMemberResourceTools, installMemberMcpResources, installMemberMcpContext, toolOrigin } from './carrier/resources.mjs';
+import { installMemberResourceTools, installMemberMcpResources, installMemberMcpContext, memberExecuteGuard, toolOrigin } from './carrier/resources.mjs';
 import { resolveSharedDirectories, installMemberFileRanges } from './carrier/file-ranges.mjs';
 import { sharedDirectories as validateDirectoryFields } from './core/validation.js';
 import { MemberHomeRuntime } from './carrier/home-runtime.mjs';
@@ -436,6 +436,12 @@ export async function mountMemberHost(ctx, { core, coreStore, hostCapability, up
           scope.on('tools/pre-execute', async (exec, next) => {
             const reason = await memberPathDenial(exec, cwd, { realpath, sharedDirectories: capabilities.directories(binding.userId) });
             return reason === undefined ? models.forTool(agent, next) : { kind: 'deny', reason };
+          }),
+          memberExecuteGuard(scope, {
+            actorOf: exec => exec?.agent ?? agent,
+            userOf: actor => capabilities.userOf(actor),
+            capture: userId => models.capture(userId),
+            forTool: (actor, next) => models.forTool(actor, next),
           }),
         ];
         trace('after', () => ({ visible: scope.tools.schemas(agent).map(row => row.name) }));

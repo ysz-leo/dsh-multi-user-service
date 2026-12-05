@@ -6,13 +6,90 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { recordToolOrigins } from '../carrier/tool-origins.mjs';
-import { installMemberResourceTools, installMemberMcpResources, installMemberMcpContext } from '../carrier/resources.mjs';
+import { installMemberResourceTools, installMemberMcpResources, installMemberMcpContext, memberExecuteGuard } from '../carrier/resources.mjs';
 import { MemberCapabilities } from '../carrier/capabilities.mjs';
 import { MemberModels } from '../carrier/models.mjs';
 import { MemberOwnership } from '../carrier/access.mjs';
 import { LanService, MemoryStore } from '../core/service.js';
 
 const modules = process.env.DSH_LAN_CONTRACT_MODULES;
+
+test('a frozen definition keeps its execute callback and never breaks the tool view', t => {
+  const frozenExecute = async () => 'frozen';
+  const frozen = Object.freeze({ name: 'frozen_tool', description: 'Frozen plugin tool', execute: frozenExecute });
+  const writableExecute = async () => 'writable';
+  const writable = { name: 'writable_tool', description: 'Writable plugin tool', execute: writableExecute };
+  const visible = new Map([['frozen_tool', frozen], ['writable_tool', writable]]);
+  const tools = { view: () => ({ visible }), ctx: {} };
+  const models = { userOf: () => undefined };
+  const ownership = { bindingForCwd: () => undefined };
+  const capabilities = { policy: () => ({}), sourceAllowed: () => true };
+  const origins = { get: () => ({ plugin: 'cordis:test' }), service: () => ({ plugin: '@deepseek-ai/dsh-code-runtime' }) };
+  const restore = installMemberResourceTools(tools, { models, ownership, capabilities, origins });
+  t.after(restore);
+  const view = tools.view();
+  assert.equal(view.visible.get('frozen_tool'), frozen);
+  assert.equal(frozen.execute, frozenExecute, 'frozen definition is not mutated');
+  assert.notEqual(writable.execute, writableExecute, 'writable definitions are still guarded');
+  restore();
+  assert.equal(writable.execute, writableExecute, 'restoring puts the original callback back');
+  assert.equal(frozen.execute, frozenExecute);
+});
+
+test('around-dispatch guard fuses disconnect signal and restores the caller signal', async t => {
+  let listener;
+  const scope = { on: (event, fn) => { assert.equal(event, 'tools/execute'); listener = fn; return () => { listener = undefined; }; } };
+  const actor = { id: 'member-agent' };
+  const controller = new AbortController();
+  let asserted = false, closed = false, seesSignal;
+  const dispose = memberExecuteGuard(scope, {
+    actorOf: exec => exec.agent,
+    userOf: value => value === actor ? 'usr_alice' : undefined,
+    capture: userId => {
+      assert.equal(userId, 'usr_alice');
+      return { signal: controller.signal, assertCurrent: () => { asserted = true; }, close: () => { closed = true; } };
+    },
+    forTool: async (value, next) => {
+      assert.equal(value, actor);
+      seesSignal = exec.signal;
+      assert.notEqual(seesSignal, original);
+      return next();
+    },
+  });
+  const original = AbortSignal.timeout(60000);
+  const exec = { agent: actor, signal: original };
+  const result = await listener(exec, async () => 'body-result');
+  assert.equal(result, 'body-result');
+  assert.equal(asserted, true);
+  assert.equal(closed, true);
+  assert.equal(exec.signal, original, 'caller signal is restored after dispatch');
+  assert.equal(seesSignal.aborted, false);
+
+  controller.abort();
+  await assert.rejects(() => listener(exec, async () => 'too-late'), /aborted/i);
+  assert.equal(exec.signal, original);
+  dispose();
+  assert.equal(listener, undefined);
+});
+
+test('around-dispatch guard leaves non-member calls untouched', async t => {
+  let listener;
+  const scope = { on: (_event, fn) => { listener = fn; return () => {}; } };
+  let captured = 0;
+  const dispose = memberExecuteGuard(scope, {
+    actorOf: exec => exec.agent,
+    userOf: () => undefined,
+    capture: () => { captured += 1; throw new Error('must not capture'); },
+    forTool: () => { throw new Error('must not wrap'); },
+  });
+  const exec = { agent: { id: 'owner' }, signal: AbortSignal.timeout(60000) };
+  const before = exec.signal;
+  assert.equal(await listener(exec, async () => 'owner-result'), 'owner-result');
+  assert.equal(captured, 0);
+  assert.equal(exec.signal, before);
+  dispose();
+});
+
 test('native Loader preserves owner tools but shared MCP and unisolated plugins stay closed to members', { skip: !modules, timeout: 30000 }, async t => {
   const load = name => import(pathToFileURL(join(modules, '@deepseek-ai', name, 'lib/index.js')).href);
   const [{ Context }, { default: Loader }, { ToolRuntime }, { createScope }] = await Promise.all(['cordis', 'cordis-plugin-loader', 'dsh-tools', 'dsh-scope'].map(load));
